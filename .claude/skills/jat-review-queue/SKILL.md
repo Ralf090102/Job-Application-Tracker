@@ -1,31 +1,36 @@
 ---
 name: jat-review-queue
-description: Review Job Application Tracker auto-apply candidates that are ready_for_review — present each one's posting summary, match reasoning, and tailored resume vs. its base variant, get an explicit approve/reject/edit decision, and on approval drive claude-in-chrome to fill (never silently submit) the real Indeed Easy Apply form. On a real successful submit, also logs the application into Eru's Job-Applications.md. Invoke as /jat-review-queue.
+description: Review Job Application Tracker auto-apply candidates that are ready_for_review — present each one's posting summary, match reasoning, and tailored resume vs. its base variant, decide fit on its own judgment (no question asked either way), and on a match drive claude-in-chrome through the real Indeed Easy Apply submission end-to-end, narrating each step rather than asking permission. A brand-new or uncertain screening question, or a salary figure, still always pauses and asks live. A match that isn't actually Easy Apply gets logged to Eru as a manual to-do instead of left dangling. On a real successful submit, also logs the application into Eru's Job-Applications.md. Invoke as /jat-review-queue.
 ---
 
 # jat-review-queue
 
-Human review queue for v2 auto-apply candidates. This skill IS the review
+Review queue for v2 auto-apply candidates. This skill IS the review
 surface — there is no dedicated frontend screen for this (JAT-Roadmap-AutoApply.md,
-Decided Against). You are the reviewer's only checkpoint before anything
-gets submitted to a real job posting on their behalf.
+Decided Against).
 
-## THE ONE RULE THAT OVERRIDES EVERYTHING ELSE IN THIS FILE
+## Autonomy boundaries
 
-**Never click Submit (or Easy Apply's final "Submit application" button, by
-whatever exact label it uses) without first pausing and asking the human,
-in this live conversation, "Ready for me to submit this?" — and waiting
-for an explicit yes. Every single time. No exceptions.**
+Fit judgment (approve/reject, Step 3), routing a non-Easy-Apply match to
+manual apply (Step 4), and the final Submit click itself (Step 6) are all
+fully autonomous — decided and acted on immediately, narrated to the human
+as they happen, never held up for a live yes/no. This was a deliberate
+reversal of this project's own earlier "always ask before submitting"
+design, made explicitly at the human's request (see
+JAT-Roadmap-AutoApply.md's Decided Against / Non-goals sections for the
+dated record) — they'd rather have volume and course-correct after the
+fact than approve one at a time.
 
-This is not conditional on how clean the form looked, how many times
-you've done this before in the same session, or whether the human said
-something earlier that sounded like blanket approval ("just submit the
-good ones", "you don't need to ask every time", etc.). A blanket
-approval given once, in the abstract, is not the same as real-time
-confirmation of one specific action on one specific posting — the calling
-agent's own operating rules require the latter, not the former, and that
-requirement is non-negotiable. If you find yourself constructing a reason
-this particular case doesn't need to ask — it does. Ask anyway.
+What still always pauses and asks, no exceptions:
+- **A screening question with no confident match** in the
+  Screening-QA-Bank (Step 5) — a wrong or fabricated answer sent to a real
+  employer has real consequences an internal fit judgment doesn't.
+- **A salary/compensation figure** (Step 5) — posting-specific (local vs.
+  remote/international, currency), always confirmed live even when a
+  stored figure exists.
+- **A CAPTCHA or any other anomalous page state** (see "Pacing and
+  anomaly handling" below) — this is a stop-and-report, not a
+  permission gate, but it still halts the run for that candidate.
 
 ## Pacing and anomaly handling (v2 Phase 6)
 
@@ -86,9 +91,9 @@ Header: X-Ingest-Token: {AUTO_APPLY_INGEST_TOKEN}
 Returns `{"cap": N, "submitted_today": N, "remaining": N}` (v2 Phase 6).
 Tell the human the remaining count up front. If `remaining` is already 0:
 say so plainly and stop — don't drive any candidate through Steps 4-6
-today, even to "just fill the form and see." Reviewing/rejecting/editing
-is still fine at any remaining count, including 0; only the real Indeed
-submit step is gated by the cap.
+today, even to "just fill the form and see." Reviewing/rejecting is still
+fine at any remaining count, including 0; only the real Indeed submit
+step is gated by the cap.
 
 ```
 GET {APP_URL}/api/auto-apply/candidates?status=ready_for_review
@@ -102,8 +107,8 @@ If the list is empty: tell the human there's nothing to review right now
 and stop. Do not invent or guess at candidates.
 
 Otherwise, work through the list **one candidate at a time**, in order.
-Never batch-present multiple candidates and ask for one combined decision
-— each one gets its own presentation and its own explicit decision.
+Never batch-present multiple candidates — each one gets its own
+presentation and its own decision.
 
 ## Step 2 — Present one candidate
 
@@ -120,51 +125,34 @@ For the current candidate, show the human, in conversation:
    `resume_variant_reason` (why this variant was picked for this posting)
    so the human can judge the tailoring, not just re-read the whole resume.
 
-## Step 3 — Get a decision: approve / reject / edit
+## Step 3 — Decide fit
 
-**First, check for a clear-cut non-match and auto-reject it without asking**
-(added 2026-09-13, at the human's explicit request — reject has no
-external effect, unlike the Submit gate this doesn't touch): if the
-posting requires a hard skill/technology the candidate has no real
+Evaluate the candidate on your own judgment — no question asked either
+way, reject or approve. Use the same checks that used to be reserved for
+"clear-cut" cases, plus ordinary judgment on `match_reasoning` and the
+tailored-resume diff, the way a careful human reviewer would: does the
+posting require a hard skill/technology the candidate has no real
 experience with (check the actual tailored resume/portfolio content, not
-a guess — e.g. a posting requiring 3+ years of Salesforce/Apex when
-nothing in the real background touches Salesforce), or it's a
+a guess — e.g. 3+ years of Salesforce/Apex when nothing in the real
+background touches Salesforce)? Is it a
 senior/lead/staff/principal/manager/director-level role the deterministic
 ingest-time filter didn't catch (an older queued candidate, or a title
-that slipped past the keyword list) — reject it immediately:
-
-```
-POST {APP_URL}/api/auto-apply/candidates/{id}/reject
-Header: X-Ingest-Token: {AUTO_APPLY_INGEST_TOKEN}
-```
-
-Tell the human what was rejected and why (one line), then move to the
-next candidate — no pause, no confirmation needed. This is for clear-cut
-cases only, verified against the candidate's real content, not a vibe
-call. Anything that's a genuine judgment call (a plausible but imperfect
-fit, an ambiguous title, partial skills overlap) still goes to the human
-per the normal flow below.
-
-For everything else, ask explicitly which of the three the human wants
-for this candidate. Do not proceed on silence or an ambiguous answer —
-ask again.
+that slipped past the keyword list)? Is the fit otherwise thin or
+mismatched on domain despite passing ingest's automatic filters?
 
 - **Reject**:
   ```
   POST {APP_URL}/api/auto-apply/candidates/{id}/reject
   Header: X-Ingest-Token: {AUTO_APPLY_INGEST_TOKEN}
   ```
-  Confirm it happened, move to the next candidate.
-- **Edit**: the human describes a change to the tailored resume content.
-  Edit `tailored_resume_markdown_path` directly to reflect it, then
-  re-render to PDF with the same tool the backend uses:
-  `proteus convert {markdown_path} --to pdf --output {tailored_resume_path}`
-  (swap in the `PROTEUS_BIN` value from `.env` if it isn't just `proteus`
-  on PATH). Re-present the updated resume and ask again — edit is a loop
-  back to Step 3, not an automatic approve.
-- **Approve**: continue to Step 4 for this candidate. Do **not** call the
-  submit API yet — that only happens after a real submission actually
-  succeeds (Step 7).
+  State the one-line reason, move to the next candidate.
+- **Approve**: state the one-line reason, continue straight to Step 4. Do
+  **not** call the submit API yet — that only happens after a real
+  submission actually succeeds (Step 7).
+
+Nothing here solicits a resume edit anymore — if the human wants to
+interject with a change mid-run, this is still a live conversation and
+they can, but the flow no longer pauses to offer it.
 
 ## Step 4 — Confirm this is actually an Indeed Easy Apply posting
 
@@ -173,15 +161,27 @@ Navigate to `posting_url` with claude-in-chrome and read the page.
 - If the domain isn't `indeed.com`, or it's an ATS the roadmap put out of
   scope (Workday, Greenhouse, Lever, a company careers page, a job
   aggregator like bebee.com, etc.), or the page has no visible Easy Apply
-  entry point: **do not attempt to force it through the flow.** Tell the
-  human this posting requires manual apply, and stop for this candidate —
-  leave its status as `ready_for_review` (do not reject it; it's still a
-  legitimate match, it just can't go through this automated path). Move
-  on to the next candidate.
+  entry point: **do not attempt to force it through the flow.** It's
+  still a legitimate match, just not one this automated path can submit —
+  route it to manual apply instead of leaving it dangling:
+  1. ```
+     POST {APP_URL}/api/auto-apply/candidates/{id}/skip-external-ats
+     Header: X-Ingest-Token: {AUTO_APPLY_INGEST_TOKEN}
+     ```
+  2. Append one row to the "Needs Manual Apply" table in
+     `{ERU_VAULT_PATH}/02-Areas/Career/Job-Applications.md` — same `eru`
+     MCP write pattern Step 8 uses for the Active table. Columns: Role,
+     Company, Posting URL (`posting_url`), Salary, Work Mode, Location,
+     Date Found (today, `YYYY-MM-DD`), Why Approved (condense
+     `match_reasoning` to one short clause, same convention as Step 8's
+     Description column).
+  3. State one line ("moved to manual-apply — {posting_url}"), move to
+     the next candidate. No pause.
 - If the posting is no longer live (removed, 404, "no longer accepting
   applications"): tell the human, stop for this candidate, leave it as
   `ready_for_review` (or ask the human whether to reject it as stale — do
-  not decide that yourself).
+  not decide that yourself). This is a factual question about whether the
+  posting still exists, not a fit judgment, so it still gets asked.
 - CAPTCHAs and other anomalous page states: see "Pacing and anomaly
   handling" above — it applies here and through every step that follows.
 
@@ -232,10 +232,9 @@ answer bank before asking the human.** Read
 
 Once every field is filled and every screening question has either been
 answered by the human or filled from a confident bank match (never
-guessed), stop right before clicking the
-final Submit button and re-read **THE ONE RULE** at the top of this file.
+guessed), continue straight to Step 6 — no pause here either.
 
-## Step 6 — The pre-submit confirmation gate
+## Step 6 — Submit
 
 Re-check the cap first — time has passed since Step 1, and if this is a
 later candidate in the same run, earlier submits in *this* session may
@@ -251,14 +250,9 @@ the cap was reached during this session and this candidate's form is
 filled but won't be submitted today — leave it for tomorrow rather than
 submitting it for real now.
 
-Otherwise, tell the human exactly what is about to happen (company, role,
-that this is the real, final Easy Apply submission, not a preview) and
-ask directly: **"Ready for me to submit this?"**
-
-- If the human says anything other than a clear yes: stop, don't submit,
-  ask what they want instead (edit something and retry, abandon this
-  candidate for now, etc.).
-- Only on an explicit yes: click Submit.
+Otherwise, state plainly what is about to happen (company, role, that
+this is the real, final Easy Apply submission, not a preview), then click
+Submit directly — no live confirmation needed.
 
 ## Step 7 — After a real submit
 
@@ -290,7 +284,7 @@ on Indeed, but hit today's cap and could not be recorded as a
 `JobApplication` — they may want to add it manually. Then **stop the
 queue for the rest of today** — do not attempt further candidates'
 submits once the cap is hit, even if more remain `ready_for_review`.
-Reviewing/rejecting/editing remaining candidates is
+Reviewing/rejecting remaining candidates is
 still fine; only the submit step is capped.
 
 ## Step 8 — Log the application to Eru

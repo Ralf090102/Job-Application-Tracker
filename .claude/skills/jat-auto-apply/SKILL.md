@@ -1,6 +1,6 @@
 ---
 name: jat-auto-apply
-description: Preflight-checks and dispatches into jat-review-queue's Job Application Tracker auto-apply review flow — verifies the Laravel API is up (starting it if not), that claude-in-chrome is connected and already logged into Indeed, that today's submission cap isn't exhausted, and that the ready_for_review queue isn't empty, before handing off. Invoke as /jat-auto-apply as the single command to run a review session, instead of manually checking each prerequisite first.
+description: Preflight-checks and dispatches into jat-review-queue's Job Application Tracker auto-apply review flow — makes sure the always-on n8n ingest container and Ollama are running, verifies the Laravel API is up (starting it if not), that claude-in-chrome is connected and already logged into Indeed, that today's submission cap isn't exhausted, and that the ready_for_review queue isn't empty, before handing off. Invoke as /jat-auto-apply as the single command to run a review session, instead of manually checking each prerequisite first.
 ---
 
 # jat-auto-apply
@@ -10,9 +10,8 @@ and want to run today's batch without separately remembering to start the
 Laravel server, check you're logged into Indeed, and check whether
 there's anything queued. This skill never reviews, fills, or submits
 anything itself — every step below only decides whether to hand off to
-`jat-review-queue`, unchanged, including its hard
-never-submit-without-asking rule. If any check fails, stop and report;
-never try to route around a failed check.
+`jat-review-queue`, unchanged. If any check fails, stop and report; never
+try to route around a failed check.
 
 ## Prerequisites
 - Same `.env` values as `jat-review-queue`: `APP_URL`, `AUTO_APPLY_INGEST_TOKEN`,
@@ -21,6 +20,34 @@ never try to route around a failed check.
   in Step 2, not assumed).
 - Run from the repo root, so a `php artisan serve` started in Step 1 picks
   up the right working directory.
+
+## Step 0 — Background services (best-effort, non-blocking)
+
+The n8n ingest workflow (`automation/n8n/jat-auto-apply-ingest.json`) runs
+on its own daily Schedule Trigger, and ingest-time resume tailoring needs
+Ollama — neither is exercised by a review session itself, but both need
+to be alive for `ready_for_review` to keep restocking on its own between
+sessions. This step only makes sure those background services are up; it
+does **not** trigger an ingest run (the workflow has no webhook, only a
+daily cron — forcing an on-demand run isn't in scope here).
+
+- **n8n**: check for a running container off the `n8nio/n8n` image (no
+  docker-compose file ships in this repo — see `automation/n8n/README.md`
+  — so there's no compose shortcut):
+  ```
+  docker ps --filter ancestor=n8nio/n8n --format "{{.Names}} {{.Status}}"
+  ```
+  If Docker Desktop itself isn't running, start it and wait for the
+  daemon to come up before retrying. If Docker's up but no matching
+  container is running, `docker start <name>` (check `docker ps -a` for a
+  stopped one first, rather than assuming a name).
+- **Ollama**: `GET {OLLAMA_URL}/api/tags` (default `http://localhost:11434`,
+  from `.env`/`config/services.php`). If unreachable, start `ollama serve`
+  as a background process.
+- Either check failing isn't a hard stop — report what you found (started
+  it, couldn't confirm, etc.) and continue to Step 1 regardless. Reviewing
+  candidates already sitting in `ready_for_review` doesn't need either
+  service; only *future* ingest/tailoring does.
 
 ## Step 1 — Laravel API reachability
 

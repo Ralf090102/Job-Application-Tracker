@@ -55,4 +55,5 @@ Route::middleware('auto-apply.token')->prefix('auto-apply')->group(function () {
     Route::get('/candidates', [AutoApplyCandidateController::class, 'index']);
     Route::post('/candidates/{candidate}/reject', [AutoApplyCandidateController::class, 'reject']);
     Route::post('/candidates/{candidate}/submit', [AutoApplyCandidateController::class, 'submit']);
+    Route::post('/candidates/{candidate}/skip-external-ats', [AutoApplyCandidateController::class, 'skipExternalAts']);
 });

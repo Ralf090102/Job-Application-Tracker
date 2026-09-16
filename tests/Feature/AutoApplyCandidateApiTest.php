@@ -127,6 +127,41 @@ class AutoApplyCandidateApiTest extends TestCase
         ]);
     }
 
+    public function test_skip_external_ats_requires_a_valid_ingest_token(): void
+    {
+        $candidate = AutoApplyCandidate::factory()->create();
+
+        $response = $this->postJson("/api/auto-apply/candidates/{$candidate->id}/skip-external-ats");
+
+        $response->assertStatus(401);
+    }
+
+    public function test_skip_external_ats_transitions_a_ready_for_review_candidate(): void
+    {
+        $candidate = AutoApplyCandidate::factory()->create(['status' => AutoApplyCandidateStatus::ReadyForReview]);
+
+        $response = $this->postJson("/api/auto-apply/candidates/{$candidate->id}/skip-external-ats", [], $this->tokenHeader());
+
+        $response->assertOk()->assertJsonPath('data.status', 'skipped_external_ats');
+        $this->assertDatabaseHas('auto_apply_candidates', [
+            'id' => $candidate->id,
+            'status' => 'skipped_external_ats',
+        ]);
+    }
+
+    public function test_skip_external_ats_refuses_a_candidate_that_is_not_ready_for_review(): void
+    {
+        $candidate = AutoApplyCandidate::factory()->create(['status' => AutoApplyCandidateStatus::Matched]);
+
+        $response = $this->postJson("/api/auto-apply/candidates/{$candidate->id}/skip-external-ats", [], $this->tokenHeader());
+
+        $response->assertStatus(422);
+        $this->assertDatabaseHas('auto_apply_candidates', [
+            'id' => $candidate->id,
+            'status' => 'matched',
+        ]);
+    }
+
     public function test_submit_creates_a_real_job_application_and_marks_the_candidate_submitted(): void
     {
         $candidate = AutoApplyCandidate::factory()->create([

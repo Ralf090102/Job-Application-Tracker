@@ -164,6 +164,29 @@ class AutoApplyCandidateController extends Controller
     }
 
     /**
+     * POST /api/auto-apply/candidates/{candidate}/skip-external-ats
+     *
+     * The posting is a genuine match but requires an external ATS/company
+     * site the automated Easy Apply path doesn't cover (jat-review-queue
+     * SKILL.md Step 4) — terminal, same as reject(), but a distinct status
+     * so it reads as "approved, needs manual follow-up" rather than "not a
+     * match" when someone's scanning candidate history later. Only valid
+     * from ReadyForReview, same guard as reject()/submit().
+     */
+    public function skipExternalAts(AutoApplyCandidate $candidate)
+    {
+        return $this->withCandidateLock($candidate, function (AutoApplyCandidate $candidate) {
+            if ($guard = $this->ensureReadyForReview($candidate, 'nothing to skip')) {
+                return $guard;
+            }
+
+            $candidate->update(['status' => AutoApplyCandidateStatus::SkippedExternalAts]);
+
+            return new AutoApplyCandidateResource($candidate);
+        });
+    }
+
+    /**
      * Shared lock-acquire-and-refresh wrapper for reject()/submit() — both
      * need the exact same SUBMIT_LOCK + refresh() sequence before doing
      * their own (different) status/cap checks and writes, so that sequence
