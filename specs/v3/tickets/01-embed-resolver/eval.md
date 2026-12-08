@@ -6,7 +6,7 @@ All checks are **Claude-runs**.
    - A full section embed of a `####` entry under a `###` template heading comes out as `####` plus the body, ending before the next `####`. The expansion has one blank line before and after it, and the next template line is not glued to the embed's last bullet.
    - "the first two bullets of", "the first 3 bullets of" and "the first one bullet of" keep exactly 2, 3 and 1 bullets. The intro line before the bullets is kept, an indented continuation line of the last kept bullet is kept, and everything after it is gone.
    - N larger than the bullet count returns the whole section.
-   - Re-levelling: an embed under `##` turns a source `###` with a `####` child into `###` and `####`. A nested embed inside an embedded body is levelled from the output so far.
+   - Re-levelling: an embed under `##` turns a source `###` with a `####` child into `###` and `####`. Two sibling embeds under one `###` both come out `####`. A nested embed under an embedded `####` comes out `#####`.
    - A heading match is case-insensitive and takes the first match in document order. A heading inside a code fence is never matched.
    - `![[path#Heading|alias]]` resolves the same as without the alias.
    - A missing heading or file throws `EruEmbedException` naming the target.

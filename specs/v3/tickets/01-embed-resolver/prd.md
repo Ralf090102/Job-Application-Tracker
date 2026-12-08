@@ -30,9 +30,10 @@ Every expanded embed has exactly one blank line before it and one after it in th
 - A missing file or a missing heading throws `EruEmbedException` naming the target.
 
 ### Re-levelling
-- An embedded section's heading becomes level L+1. L is the level of the nearest heading above the embed line **in the output produced so far**, or 0 if there is none. The level is capped at 6.
+- An embedded section's heading becomes level L+1. L is the level of the nearest heading above the embed line among the **including text's own lines**, or 0 if there is none. For a nested embed, the including text is the already re-levelled embedded body. Headings produced by an earlier expansion never count, so two sibling embeds under `### Projects` both become `####`. The level is capped at 6.
 - Subheadings inside the embedded body shift by the same delta, also capped at 6.
 - For nested embeds, the same rule applies inside the expanded body. For example, an embed under an embedded `####` heading becomes `#####`.
+- Lines in leading YAML frontmatter are never treated as headings or embeds.
 
 ### Nesting
 - Embeds inside embedded content are resolved recursively.

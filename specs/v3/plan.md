@@ -44,3 +44,4 @@ On the Mac, PHP is `php@8.4` from Homebrew (`/opt/homebrew/opt/php@8.4/bin`). Th
 The Mac has PHP 8.4 + Composer (installed 2026-12-08 for this build). It has no Ollama, Proteus or Docker, so the live LLM tailoring and PDF render in `04` are User-checks on the Windows machine.
 
 ## Amendments
+- 2026-12-08 (01): re-levelling counts only the including text's own headings, not headings from earlier expansions. The spec's "output so far" wording would have nested sibling embeds.
