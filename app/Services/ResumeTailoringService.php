@@ -6,6 +6,7 @@ use App\Contracts\PdfRenderer;
 use App\Contracts\ResumeTailor;
 use App\Enums\AutoApplyCandidateStatus;
 use App\Models\AutoApplyCandidate;
+use App\Services\Eru\EruNoteResolver;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -31,9 +32,10 @@ class ResumeTailoringService
 {
     /**
      * Known resume variants: key => vault-relative path, under
-     * 02-Areas/Career/Resumes/ in the Eru vault. Each note's own "## Goal"
-     * section is used as the short summary for variant selection — see
-     * extractGoalSummary().
+     * 02-Areas/Career/Resumes/ in the Eru vault. Each note is a template
+     * of `![[Profile#Entry]]` embeds, expanded by EruNoteResolver before
+     * use. Its own "## Summary" section (older notes: "## Goal") is the
+     * short summary for variant selection — see extractSummary().
      */
     private const VARIANTS = [
         'SD' => 'Resume-SD.md',
@@ -41,7 +43,13 @@ class ResumeTailoringService
         'PE2' => 'Resume-PE2.md',
     ];
 
-    private const PORTFOLIO_PATH = '02-Areas/Career/Project-Portfolio.md';
+    private const RESUMES_DIR = '02-Areas/Career/Resumes/';
+
+    // Project write-ups (SOURCE 2's projects) and the facts note whose
+    // Contact section is SOURCE 2's header.
+    private const PORTFOLIO_PATH = '02-Areas/Career/Profile-Projects.md';
+
+    private const PROFILE_PATH = '02-Areas/Career/Profile.md';
 
     public function __construct(
         private ResumeTailor $tailor,
@@ -67,19 +75,23 @@ class ResumeTailoringService
                 $variantSummaries,
             );
 
-            $fullResumeMarkdown = $this->readVaultFile($vaultPath, '02-Areas/Career/Resumes/'.self::VARIANTS[$selection['variant']]);
-            $fullPortfolioMarkdown = $this->readVaultFile($vaultPath, self::PORTFOLIO_PATH);
+            // The resume notes are templates of embeds, so the raw note
+            // would hand the LLM `![[...]]` lines instead of resume
+            // content. Resolve first. A broken embed throws and lands in
+            // the catch below: a half-resolved template reaching the LLM
+            // is how fabricated resumes happened before (v3 plan).
+            $resolver = new EruNoteResolver($vaultPath);
+            $resolvedResume = $resolver->resolve(self::RESUMES_DIR.self::VARIANTS[$selection['variant']]);
 
-            // Trimmed, not the full raw notes — a real live test measured
+            // Trimmed, not the full resolved note — a real live test measured
             // the full-note prompt (~9k tokens) failing to complete even at
             // a 10-minute timeout on local CPU inference. Cutting to just
             // the actual resume content (Experience/Projects/Skills, no
-            // Status/Goal/TODO noise) and only the portfolio sections for
+            // Summary/Related noise) and only the portfolio sections for
             // projects the resume already names cuts the prompt to a
             // fraction of that size — also removes the risk of the model
             // picking up meta-commentary as if it were resume content.
-            $resumeSections = $this->extractCoreResumeSections($fullResumeMarkdown);
-            $portfolioMarkdown = $this->extractRelevantPortfolioSections($fullPortfolioMarkdown, $resumeSections);
+            $resumeSections = $this->extractCoreResumeSections($resolvedResume);
 
             // Skills is handled separately from the LLM call entirely — a
             // real live test produced fabricated skills (Azure, Angular,
@@ -92,6 +104,19 @@ class ResumeTailoringService
             // Experience/Projects go through the LLM; Skills is spliced in
             // afterward verbatim, straight from the source, no generation.
             [$experienceAndProjects, $skillsSection] = $this->splitOffSkills($resumeSections);
+
+            // After the Skills split on purpose: the trim treats a "###"
+            // heading as the end of an entry, and must never touch the
+            // verbatim Skills/Certifications block.
+            $experienceAndProjects = $this->trimTrailingProse($experienceAndProjects);
+
+            // SOURCE 2 is matched against the trimmed text, so a project
+            // named only in dropped prose doesn't pull its block in.
+            $portfolioMarkdown = $this->buildPortfolioContext(
+                $resolver,
+                $this->readVaultFile($vaultPath, self::PORTFOLIO_PATH),
+                $experienceAndProjects,
+            );
 
             $tailoredExperienceAndProjects = $this->sanitizeTailoredOutput($this->tailor->tailor(
                 $candidate->role,
@@ -138,48 +163,54 @@ class ResumeTailoringService
     }
 
     /**
-     * @return array<string, string> variant key => its note's "## Goal" section text
+     * @return array<string, string> variant key => its note's "## Summary" section text
      */
     private function loadVariantSummaries(string $vaultPath): array
     {
         $summaries = [];
 
         foreach (self::VARIANTS as $key => $filename) {
-            $content = $this->readVaultFile($vaultPath, '02-Areas/Career/Resumes/'.$filename);
-            $summaries[$key] = $this->extractGoalSummary($content) ?? "Resume variant {$key}.";
+            // Read raw, not resolved: the summary is the note's own
+            // wording, and resolving would pull in every embedded entry.
+            $content = $this->readVaultFile($vaultPath, self::RESUMES_DIR.$filename);
+            $summaries[$key] = $this->extractSummary($content) ?? "Resume variant {$key}.";
         }
 
         return $summaries;
     }
 
     /**
-     * Pulls just the "## Goal" section out of a resume note — each of the
-     * three notes states its own target audience there in a clean single
-     * paragraph, unlike the rest of the note which mixes in Status/TODO
-     * meta-commentary. Keeps the variant-selection prompt small and clean.
+     * Pulls just the "## Summary" section (older notes: "## Goal") out of a
+     * resume note — each note states its own target audience there in a
+     * clean single paragraph, unlike the rest of the note. Keeps the
+     * variant-selection prompt small and clean. Anchored to a line start
+     * and exactly two hashes so a nested "### Summary" isn't mistaken for
+     * the note's own.
      */
-    private function extractGoalSummary(string $noteContent): ?string
+    private function extractSummary(string $noteContent): ?string
     {
-        if (! preg_match('/##\s*Goal\s*\n(.*?)(?=\n##\s|\z)/s', $noteContent, $matches)) {
-            return null;
+        foreach (['Summary', 'Goal'] as $heading) {
+            if (preg_match('/^##[ \t]+'.$heading.'[ \t]*\n(.*?)(?=\n##[ \t]|\z)/ms', $noteContent, $matches) && trim($matches[1]) !== '') {
+                return trim($matches[1]);
+            }
         }
 
-        return trim($matches[1]) ?: null;
+        return null;
     }
 
     /**
-     * Cuts a resume note down to its "### Experience" through "## Skills"
-     * block — the actual resume content — dropping everything before it
-     * (Status/Goal/Framing meta-commentary) and after it (Open
-     * questions/TODO, Related). Cut/kept annotations for individual
-     * bullets (e.g. "cut from the final 1-page PDF") live inline within
-     * this block itself, so they're preserved — only the surrounding
-     * planning-note scaffolding is removed. Reference-only sub-entries are
-     * then stripped separately — see stripReferenceOnlyBlocks().
+     * Cuts a resolved resume note down to its "### Experience" through
+     * Skills block — the actual resume content — dropping everything before
+     * it (Summary, Header, Education) and after it (Open questions/TODO,
+     * Related). Cut/kept annotations for individual bullets (e.g. "cut
+     * from the final 1-page PDF") live inline within this block itself, so
+     * they're preserved — only the surrounding planning-note scaffolding is
+     * removed. Reference-only sub-entries are then stripped separately —
+     * see stripReferenceOnlyBlocks().
      */
     private function extractCoreResumeSections(string $noteContent): string
     {
-        if (preg_match('/###\s*Experience.*?(?=\n##\s*(?:Open questions|Related)|\z)/is', $noteContent, $matches)) {
+        if (preg_match('/^###\s*Experience.*?(?=\n##\s*(?:Open questions|Related)|\z)/ims', $noteContent, $matches)) {
             return $this->stripReferenceOnlyBlocks(trim($matches[0]));
         }
 
@@ -220,45 +251,168 @@ class ResumeTailoringService
     }
 
     /**
-     * Cuts the portfolio down to only the project sections the (already
-     * trimmed) resume content actually names, plus the Contact section
-     * (needed for the resume's header). Each portfolio project is its own
-     * "### Name — ..." block; a block is kept if its name appears anywhere
-     * in the resume sections.
+     * Drops the prose that trails an entry's bullet list (SOURCE 1). Entries
+     * in Profile carry resume-policy material after their bullets, such as
+     * a team-detail paragraph; the Career rule is not to mix that into a
+     * resume. The prompt can't be trusted to leave it out, the same
+     * lesson as stripReferenceOnlyBlocks(), so a deterministic filter
+     * removes it before the LLM sees it.
+     *
+     * An entry is a "####" (or deeper) heading plus every line up to the
+     * next heading of level 4 or higher, so a "### Projects" line always
+     * ends the entry before it. Within an entry, non-blank lines after the
+     * last top-level bullet and its indented continuation lines are
+     * dropped. Headings are never dropped, and an entry with no bullets or
+     * text before the first entry is left alone.
      */
-    private function extractRelevantPortfolioSections(string $portfolioContent, string $resumeSections): string
+    private function trimTrailingProse(string $sections): string
     {
-        $kept = [];
+        $lines = explode("\n", $sections);
+        $drop = [];
+        $entryStart = null;
 
-        // Match by heading text, not a hardcoded section number — the
-        // portfolio's Contact section drifted from "## 7." to "## 8."
-        // when a Mobile section was inserted ahead of it, and the old
-        // number-pinned regex silently stopped matching. Silent because
-        // project-section matches below keep $kept non-empty, so the
-        // "send the whole portfolio" fallback never engaged — the LLM
-        // was simply never given a Contact section and fabricated a
-        // fake name/email/phone every time instead (found live during
-        // the 2026-09-09 smoke test: two different re-tailored resumes
-        // came back under two different fake identities, "Ralf Bernardo"
-        // and "Ralf Villar", neither the real name).
-        if (preg_match('/##\s*\d+\.\s*Contact.*?(?=\n##\s|\z)/is', $portfolioContent, $matches)) {
-            $kept[] = trim($matches[0]);
+        $closeEntry = function (int $end) use (&$entryStart, &$lines, &$drop): void {
+            if ($entryStart === null) {
+                return;
+            }
+
+            $lastBulletEnd = null;
+            for ($i = $entryStart + 1; $i < $end; $i++) {
+                if (str_starts_with($lines[$i], '- ')) {
+                    $lastBulletEnd = $i;
+                    while ($i + 1 < $end && preg_match('/^ {2,}\S/', $lines[$i + 1])) {
+                        $i++;
+                        $lastBulletEnd = $i;
+                    }
+                }
+            }
+
+            if ($lastBulletEnd !== null) {
+                for ($i = $lastBulletEnd + 1; $i < $end; $i++) {
+                    if (trim($lines[$i]) !== '' && ! preg_match('/^#{1,6}\s/', $lines[$i])) {
+                        $drop[$i] = true;
+                    }
+                }
+            }
+
+            $entryStart = null;
+        };
+
+        foreach ($lines as $i => $line) {
+            if (! preg_match('/^(#{1,6})\s/', $line, $m)) {
+                continue;
+            }
+
+            if (strlen($m[1]) <= 4) {
+                $closeEntry($i);
+            }
+            if ($entryStart === null && strlen($m[1]) >= 4) {
+                $entryStart = $i;
+            }
         }
+        $closeEntry(count($lines));
 
-        preg_match_all('/###\s+(.+?)\n(.*?)(?=\n###\s|\n##\s|\z)/s', $portfolioContent, $projectMatches, PREG_SET_ORDER);
+        $kept = array_filter($lines, fn ($i) => ! isset($drop[$i]), ARRAY_FILTER_USE_KEY);
 
-        foreach ($projectMatches as $match) {
-            // A project header reads like "WiQAS — RAG-Based ..." or
-            // "Orion *(cut...)*" — the name is whatever precedes the first
-            // em dash or parenthetical.
-            $name = trim(preg_split('/\s+[—(]/u', $match[1])[0]);
+        return trim(preg_replace("/\n{3,}/", "\n\n", implode("\n", $kept)));
+    }
 
-            if ($name !== '' && stripos($resumeSections, $name) !== false) {
-                $kept[] = trim("### {$match[1]}\n{$match[2]}");
+    /**
+     * Builds SOURCE 2: the Contact section from Profile, then the project
+     * blocks from Profile-Projects that the (trimmed) resume text names.
+     * Profile-Projects is parsed raw, never resolved, because it is the
+     * source the template embeds from. Each kept block is re-emitted as its
+     * heading, intro, bullets and "Framing:" paragraphs only. Every other
+     * paragraph (notably "Paper-grade numbers") is dropped: the Career
+     * rule says not to mix a paper's numbers into a resume, and a model
+     * handed them will use them. Same deterministic-filter reasoning as
+     * stripReferenceOnlyBlocks().
+     *
+     * With no matching project, SOURCE 2 is the Contact block alone,
+     * never the whole file: the whole file is how the paper-grade numbers
+     * would get in.
+     */
+    private function buildPortfolioContext(EruNoteResolver $resolver, string $projectsNote, string $resumeSections): string
+    {
+        $parts = ["## Contact\n\n".$resolver->section(self::PROFILE_PATH, 'Contact')];
+
+        $blocks = [];
+        $current = null;
+        foreach (explode("\n", str_replace("\r\n", "\n", $projectsNote)) as $line) {
+            if (preg_match('/^###[ \t]+(.+?)[ \t]*$/', $line, $m)) {
+                $current = count($blocks);
+                $blocks[$current] = ['name' => $m[1], 'body' => []];
+
+                continue;
+            }
+            if (preg_match('/^##[ \t]/', $line)) {
+                $current = null;
+
+                continue;
+            }
+            if ($current !== null) {
+                $blocks[$current]['body'][] = $line;
             }
         }
 
-        return $kept !== [] ? implode("\n\n", $kept) : $portfolioContent;
+        foreach ($blocks as $block) {
+            // Same substring rule as v2: a short name that appears inside
+            // another entry's text gets included too.
+            if (stripos($resumeSections, $block['name']) === false) {
+                continue;
+            }
+
+            $parts[] = trim("### {$block['name']}\n".$this->filterProjectBody($block['body']));
+        }
+
+        return implode("\n\n", $parts);
+    }
+
+    /**
+     * Keeps a project block's intro (lines before its first top-level
+     * bullet), its bullets with continuation lines, and any paragraph
+     * starting "Framing:"; drops every other paragraph.
+     *
+     * @param  list<string>  $body
+     */
+    private function filterProjectBody(array $body): string
+    {
+        $firstBullet = null;
+        foreach ($body as $i => $line) {
+            if (str_starts_with($line, '- ')) {
+                $firstBullet = $i;
+                break;
+            }
+        }
+
+        $out = array_slice($body, 0, $firstBullet ?? count($body));
+
+        if ($firstBullet !== null) {
+            $keep = true;
+            $previousBlank = false;
+
+            foreach (array_slice($body, $firstBullet) as $line) {
+                if (trim($line) === '') {
+                    $out[] = '';
+                    $previousBlank = true;
+
+                    continue;
+                }
+
+                if (str_starts_with($line, '- ')) {
+                    $keep = true;
+                } elseif ($previousBlank && ! preg_match('/^ {2,}\S/', $line)) {
+                    $keep = str_starts_with($line, 'Framing:');
+                }
+                $previousBlank = false;
+
+                if ($keep) {
+                    $out[] = $line;
+                }
+            }
+        }
+
+        return trim(preg_replace("/\n{3,}/", "\n\n", implode("\n", $out)));
     }
 
     /**
@@ -338,13 +492,16 @@ class ResumeTailoringService
      * Splits the trimmed resume sections (Experience + Projects + Skills)
      * into the LLM-facing part (Experience + Projects only) and the Skills
      * block, kept verbatim — see the fabrication finding in process().
+     * The split is at the first "##" or "###" Skills heading (the templates
+     * use "###"), and the spliced block runs to the end of the core text, so
+     * for SD it carries "### Certifications and Honors" too.
      *
      * @return array{0: string, 1: string} [experienceAndProjects, skillsSection]
      */
     private function splitOffSkills(string $resumeSections): array
     {
-        if (preg_match('/\n(##\s*Skills.*)\z/is', $resumeSections, $matches, PREG_OFFSET_CAPTURE)) {
-            $skills = trim($matches[1][0]);
+        if (preg_match('/(?:^|\n)(#{2,3}[ \t]*Skills\b.*)\z/is', $resumeSections, $matches, PREG_OFFSET_CAPTURE)) {
+            $skills = $this->dropRedundantHeadings(trim($matches[1][0]));
             $rest = trim(substr($resumeSections, 0, $matches[1][1]));
 
             return [$rest, $skills];
@@ -352,6 +509,34 @@ class ResumeTailoringService
 
         // No Skills header found — nothing to split off or append.
         return [$resumeSections, ''];
+    }
+
+    /**
+     * Drops a heading line that directly follows another heading (only
+     * blank lines between). An embed expands to its own heading, so
+     * "### Certifications and Honors" embedding Profile's "Awards" comes
+     * out as a second, redundant "#### Awards" right under it.
+     */
+    private function dropRedundantHeadings(string $block): string
+    {
+        $out = [];
+        $previousWasHeading = false;
+
+        foreach (explode("\n", $block) as $line) {
+            if (trim($line) === '') {
+                $out[] = $line;
+
+                continue;
+            }
+
+            $isHeading = (bool) preg_match('/^#{1,6}\s/', $line);
+            if (! ($isHeading && $previousWasHeading)) {
+                $out[] = $line;
+            }
+            $previousWasHeading = $isHeading;
+        }
+
+        return implode("\n", $out);
     }
 
     private function readVaultFile(string $vaultPath, string $relativePath): string

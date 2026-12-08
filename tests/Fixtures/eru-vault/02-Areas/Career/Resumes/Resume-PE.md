@@ -1,25 +1,28 @@
 ---
-date: 2026-07-30
-status: active
-tags:
-  - project
-  - career
+type: resource
+source: "[[02-Areas/Career/Profile|Profile]]"
 ---
 
-# Resume — Prompt Engineering
+# Resume-PE
 
-## Goal
-One tight, tailored resume for Prompt Engineering roles.
+## Summary
+One-page Prompt Engineering resume, fixture. Inline lines below follow an embed with no heading of their own.
+
+## Details
+
+### Header
+![[02-Areas/Career/Profile#Contact]]
 
 ### Experience
-
-#### Example Co — Research Assistant (2025)
-- Designed prompt templates for an LLM pipeline.
+![[02-Areas/Career/Profile#Research Lab Assistant]]
+**Intern**, *Example Lab*, Project-Inline (Feb–June 2025)
+- Developed an inline-authored fixture platform.
 
 ### Projects
+![[02-Areas/Career/Profile-Projects#WiQAS]]
 
-#### WiQAS
-- Designed a bilingual, query-type-adaptive prompt system.
+### Skills
+- **Prompt Engineering:** system instructions, few-shot selection
 
-## Skills
-- **Prompt Engineering:** system prompts, few-shot exemplar selection
+## Related
+- Fixture related link, must never leak into a tailored resume.
