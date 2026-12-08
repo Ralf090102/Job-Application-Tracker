@@ -1,6 +1,6 @@
 ---
 name: jat-review-queue
-description: Review Job Application Tracker auto-apply candidates that are ready_for_review — present each one's posting summary, match reasoning, and tailored resume vs. its base variant, decide fit on its own judgment (no question asked either way), and on a match drive claude-in-chrome through the real Indeed Easy Apply submission end-to-end, narrating each step rather than asking permission. A brand-new or uncertain screening question, or a salary figure, still always pauses and asks live. A match that isn't actually Easy Apply gets logged to Eru as a manual to-do instead of left dangling. On a real successful submit, also logs the application into Eru's Job-Applications.md. Invoke as /jat-review-queue.
+description: Review Job Application Tracker auto-apply candidates that are ready_for_review — present each one's posting summary, match reasoning, and tailored resume vs. its base variant, decide fit on its own judgment (no question asked either way), and on a match drive claude-in-chrome through the real Indeed Easy Apply submission end-to-end, narrating each step rather than asking permission. A brand-new or uncertain screening question, or a salary figure, still always pauses and asks live. A match that isn't actually Easy Apply gets logged to Eru as a manual to-do instead of left dangling. On a real successful submit, also logs the application into the applications log in Eru's archive. Invoke as /jat-review-queue.
 ---
 
 # jat-review-queue
@@ -72,14 +72,26 @@ just wherever they're mentioned:
   the `X-Ingest-Token` header on every API call below.
 - `claude-in-chrome` connected, with the human already logged into Indeed
   in that browser session (this skill does not log in on their behalf).
-- `ERU_VAULT_PATH` readable from `.env`, for reading each resume variant's
-  base source Markdown (`{ERU_VAULT_PATH}/02-Areas/Career/Resumes/Resume-{variant}.md`).
+- `ERU_VAULT_PATH` readable from `.env`, which `php artisan eru:resolve`
+  uses to find the vault root on this machine.
 - The `eru` MCP tool (registered at Claude Code user scope, so it's
   available in this repo's session automatically) — used in Step 8 to
-  log each successful submission into
-  `02-Areas/Career/Job-Applications.md`, and in Step 5 to read/append
-  `02-Areas/Career/Screening-QA-Bank.md`, the non-fabricated screening
-  question answer bank.
+  log each successful submission into the Applications log, and in Step 5
+  to read/append the Screening answers, the non-fabricated screening
+  question answer bank (both named in Paths below).
+
+## Paths
+
+The only place this skill names Eru note paths — the steps below refer to
+them by these names. All are vault-relative: Eru reads and writes go
+through `eru` MCP tools with these paths, never a filesystem path.
+
+- **Applications log**: `04-Archive/Areas/Career/Job-Applications.md`
+- **Screening answers**: `04-Archive/Areas/Career/Screening-QA-Bank.md`
+- **Resume templates**: `02-Areas/Career/Resumes/Resume-{variant}.md`.
+  Always read resolved, with
+  `php artisan eru:resolve 02-Areas/Career/Resumes/Resume-{variant}.md`
+  (run from this repo's root), never raw.
 
 ## Step 1 — Check today's cap, then fetch the queue
 
@@ -120,10 +132,16 @@ For the current candidate, show the human, in conversation:
 3. **Tailored resume vs. base resume**: read `tailored_resume_markdown_path`
    (from the API response) directly — this is the actual Markdown that was
    rendered to the PDF, not the PDF itself. Read the base variant it was
-   tailored from at `{ERU_VAULT_PATH}/02-Areas/Career/Resumes/Resume-{resume_variant}.md`.
-   Present a diff-style comparison (what changed, section by section) plus
-   `resume_variant_reason` (why this variant was picked for this posting)
-   so the human can judge the tailoring, not just re-read the whole resume.
+   tailored from: the Resume template for `{resume_variant}` (see Paths),
+   resolved with `php artisan eru:resolve`. Compare the tailored Markdown
+   against the resolved template's Experience, Projects and Skills
+   sections, and note that the tailored resume deliberately omits Header
+   and Education. Present a diff-style comparison (what changed, section
+   by section) plus `resume_variant_reason` (why this variant was picked
+   for this posting) so the human can judge the tailoring, not just
+   re-read the whole resume.
+   If `eru:resolve` exits 1, report its error, show the raw template
+   (read through the `eru` MCP) instead, and flag it as unresolved.
 
 ## Step 3 — Decide fit
 
@@ -168,8 +186,8 @@ Navigate to `posting_url` with claude-in-chrome and read the page.
      POST {APP_URL}/api/auto-apply/candidates/{id}/skip-external-ats
      Header: X-Ingest-Token: {AUTO_APPLY_INGEST_TOKEN}
      ```
-  2. Append one row to the "Needs Manual Apply" table in
-     `{ERU_VAULT_PATH}/02-Areas/Career/Job-Applications.md` — same `eru`
+  2. Append one row to the "Needs Manual Apply" table in the
+     Applications log (see Paths) — same `eru`
      MCP write pattern Step 8 uses for the Active table. Columns: Role,
      Company, Posting URL (`posting_url`), Salary, Work Mode, Location,
      Date Found (today, `YYYY-MM-DD`), Why Approved (condense
@@ -201,8 +219,8 @@ to use — ask.
 
 **Any custom screening question — anything beyond the standard
 name/email/resume/phone fields Indeed itself always asks — check the
-answer bank before asking the human.** Read
-`{ERU_VAULT_PATH}/02-Areas/Career/Screening-QA-Bank.md`.
+answer bank before asking the human.** Read the Screening answers
+(see Paths) through the `eru` MCP.
 
 - **Confident match** — this question asks the same real-world fact as a
   bank entry, not just similarly-worded: enter the stored answer,
@@ -225,7 +243,7 @@ answer bank before asking the human.** Read
     question (visa/work authorization, years of experience,
     availability, English proficiency, notice period, and similar — not
     something tied only to this one posting), append it to the
-    Screening-QA-Bank note via an `eru` MCP write, same pattern as Step
+    Screening answers note via an `eru` MCP write, same pattern as Step
     8's Eru writes, and tell the human it was saved for reuse. No
     permission needed for this — it's a routine Eru vault write, same as
     Step 8.
@@ -296,7 +314,7 @@ tell the human plainly and move on to the next candidate. Never treat a
 failure here as a reason to doubt or redo the real submission that
 already happened.
 
-1. Read `{ERU_VAULT_PATH}/02-Areas/Career/Job-Applications.md`.
+1. Read the Applications log (see Paths) through the `eru` MCP.
 2. Build one new row for the **Active** table from this candidate /
    the `JobApplication` just created:
 
