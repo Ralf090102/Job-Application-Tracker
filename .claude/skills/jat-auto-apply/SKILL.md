@@ -81,6 +81,23 @@ call.
     their behalf — this mirrors `jat-review-queue`'s own assumption, just
     checked instead of assumed.
 
+## Step 2b — Eru resume templates and archive notes
+
+From the repo root, run each of:
+
+```
+php artisan eru:resolve 02-Areas/Career/Resumes/Resume-SD.md
+php artisan eru:resolve 02-Areas/Career/Resumes/Resume-PE.md
+php artisan eru:resolve 02-Areas/Career/Resumes/Resume-PE2.md
+```
+
+Each must exit 0. Then `eru` `read_note` on
+`04-Archive/Areas/Career/Job-Applications.md` and on
+`04-Archive/Areas/Career/Screening-QA-Bank.md` must both succeed.
+
+If any of these fails: tell the human which path failed and stop. Never
+try to route around it — `jat-review-queue` reads the same paths.
+
 ## Step 3 — Daily cap check
 
 Reuse the Step 1 response — don't call `cap-status` a second time. It
@@ -105,7 +122,7 @@ and stop.
 
 ## Step 5 — Hand off
 
-All four checks passed. Tell the human how many candidates are queued and
+All five checks passed. Tell the human how many candidates are queued and
 how much cap remains today, then continue directly into
 `jat-review-queue`'s Step 2 (presenting the first candidate) using the
 queue data already fetched in Step 4 — don't re-run `jat-review-queue`'s
