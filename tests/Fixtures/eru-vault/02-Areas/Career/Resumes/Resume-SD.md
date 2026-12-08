@@ -1,37 +1,37 @@
 ---
-date: 2026-08-09
-status: active
-tags:
-  - project
-  - career
+type: resource
+source: "[[02-Areas/Career/Profile|Profile]]"
 ---
 
-# Resume — Software Development
+# Resume-SD
 
-## Status: fixture note
-This is test fixture content, not the real vault. Must never leak into a
-tailored resume.
+## Summary
+One-page resume for Software Development / Software Engineer roles, broad target. Fixture note: Summary text must never reach the LLM.
 
-## Goal
-One tight, tailored resume for Software Development / Software Engineer roles, broad target.
+## Details
 
-## Experience & Project bullets (draft material)
+### Header
+![[02-Areas/Career/Profile#Contact]]
+
+### Education
+![[02-Areas/Career/Profile#Education]]
 
 ### Experience
-
-#### Example Co — Backend Intern (2025)
-- Built a backend feature using PHP and Laravel.
+![[02-Areas/Career/Profile#Example Co]]
+![[02-Areas/Career/Profile#Team Sites]]
 
 ### Projects
-
-#### WiQAS
-- Designed and built a RAG-based QA system for Filipino cultural knowledge.
+![[02-Areas/Career/Profile-Projects#WiQAS]]
+Lyra: the first two bullets of ![[02-Areas/Career/Profile-Projects#Lyra]]
 
 #### Cut Project *(cut from the final 1-page PDF — kept here for reference only)*
 - This bullet must never appear in tailored output.
 
-## Skills
+### Skills
 - **Full-Stack Development:** PHP (Laravel), React, Python
 
-## Open questions / TODO
-- [ ] Fixture-only placeholder, must never leak into a tailored resume.
+### Certifications and Honors
+![[02-Areas/Career/Profile#Awards]]
+
+## Related
+- Fixture related link, must never leak into a tailored resume.

@@ -8,6 +8,7 @@ use App\Enums\AutoApplyCandidateStatus;
 use App\Exceptions\PdfRenderException;
 use App\Exceptions\ResumeTailoringException;
 use App\Models\AutoApplyCandidate;
+use App\Services\Eru\EruNoteResolver;
 use App\Services\ResumeTailoringService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Log;
@@ -83,11 +84,11 @@ class ResumeTailoringServiceTest extends TestCase
                 ->once()
                 ->withArgs(function ($role, $company, $postingText, $experienceAndProjects, $portfolioMarkdown) {
                     return str_contains($portfolioMarkdown, 'test@example.com')
-                        // Status/Goal meta-commentary trimmed off the top...
-                        && ! str_contains($experienceAndProjects, 'Resume — Software Development')
-                        && ! str_contains($experienceAndProjects, 'fixture note')
-                        // ...Open questions/TODO trimmed off the bottom...
-                        && ! str_contains($experienceAndProjects, 'Fixture-only placeholder')
+                        // Summary/Related meta-commentary is gone, and the
+                        // template's embeds arrive already expanded...
+                        && ! str_contains($experienceAndProjects, 'Summary text must never')
+                        && ! str_contains($experienceAndProjects, 'must never leak')
+                        && ! str_contains($experienceAndProjects, '![[')
                         // ...Skills trimmed off entirely (spliced in
                         // verbatim afterward instead — see splitOffSkills)...
                         && ! str_contains($experienceAndProjects, 'Full-Stack Development')
@@ -336,5 +337,226 @@ class ResumeTailoringServiceTest extends TestCase
         $projectsPos = strpos($result, '## Projects');
         $jatPos = strpos($result, 'Job Application Tracker');
         $this->assertGreaterThan($projectsPos, $jatPos);
+    }
+
+    /**
+     * Runs process() against a fixture vault with both collaborators
+     * mocked, capturing what the LLM would have been sent.
+     *
+     * @return array{source1: string, source2: string, saved: string, candidate: AutoApplyCandidate}
+     */
+    private function runTailoring(string $variant): array
+    {
+        $this->useFixtureVault();
+
+        $captured = [];
+
+        $this->mock(ResumeTailor::class, function ($mock) use ($variant, &$captured) {
+            $mock->shouldReceive('selectVariant')->once()->andReturn(['variant' => $variant, 'reason' => 'Fits.']);
+            $mock->shouldReceive('tailor')->once()->andReturnUsing(function ($role, $company, $posting, $source1, $source2) use (&$captured) {
+                $captured = ['source1' => $source1, 'source2' => $source2];
+
+                return "## Experience\n- Built things.\n\n## Projects\n- Shipped things.";
+            });
+        });
+
+        $this->mock(PdfRenderer::class, fn ($mock) => $mock->shouldReceive('render')->once());
+
+        $candidate = $this->candidate();
+        app(ResumeTailoringService::class)->process($candidate);
+
+        $this->assertNotEmpty($captured, 'tailor() was never called');
+
+        return $captured + [
+            'saved' => Storage::disk('local')->get("auto-apply/{$candidate->id}/resume.md"),
+            'candidate' => $candidate,
+        ];
+    }
+
+    public function test_variant_summaries_come_from_summary_with_goal_as_fallback(): void
+    {
+        $this->useFixtureVault();
+        $seen = [];
+
+        $this->mock(ResumeTailor::class, function ($mock) use (&$seen) {
+            $mock->shouldReceive('selectVariant')->once()->andReturnUsing(function ($r, $c, $p, $summaries) use (&$seen) {
+                $seen = $summaries;
+
+                throw new ResumeTailoringException('stop after capturing the summaries');
+            });
+        });
+
+        app(ResumeTailoringService::class)->process($this->candidate());
+
+        $this->assertStringContainsString('Software Development / Software Engineer roles', $seen['SD']);
+        $this->assertStringContainsString('Prompt Engineering resume', $seen['PE']);
+        // PE2's fixture still has the old "## Goal" heading, no Summary.
+        $this->assertStringContainsString('old Goal heading', $seen['PE2']);
+    }
+
+    public function test_variant_summary_is_null_without_a_top_level_summary_or_goal_section(): void
+    {
+        $service = app(ResumeTailoringService::class);
+        $method = new \ReflectionMethod($service, 'extractSummary');
+        $method->setAccessible(true);
+
+        $this->assertNull($method->invoke($service, "# Resume\n\n### Experience\n- x"));
+        // A "###" Summary heading is not the note's own summary section.
+        $this->assertNull($method->invoke($service, "# Resume\n\n### Summary\nnested, not the note's"));
+    }
+
+    public function test_source_one_is_resolved_and_free_of_template_and_policy_material(): void
+    {
+        $s1 = $this->runTailoring('SD')['source1'];
+
+        $this->assertStringNotContainsString('![[', $s1);
+        $this->assertStringNotContainsString('Summary text must never', $s1);
+        $this->assertStringNotContainsString('must never leak', $s1);
+        $this->assertStringNotContainsString('Full-Stack Development', $s1);
+        $this->assertStringNotContainsString('Cut Project', $s1);
+        // Trailing prose after an entry's bullets: the Team Sites team
+        // detail and WiQAS's Paper-grade paragraph. Lyra's third bullet is
+        // cut by the template's "first two bullets" embed.
+        $this->assertStringNotContainsString('ClientA', $s1);
+        $this->assertStringNotContainsString('Paper-grade', $s1);
+        $this->assertStringNotContainsString('third bullet', $s1);
+        // Entry headings, bullets and the Projects heading survive the trim.
+        $this->assertStringContainsString('#### Team Sites', $s1);
+        $this->assertStringContainsString('Implemented CI/CD pipelines', $s1);
+        $this->assertStringContainsString("\n### Projects\n", "\n".$s1);
+        $this->assertStringContainsString('#### WiQAS', $s1);
+        $this->assertStringContainsString('Continuation line of the second bullet.', $s1);
+        // Intro line before the first bullet is kept.
+        $this->assertStringContainsString('RAG-based QA system, undergraduate thesis', $s1);
+    }
+
+    public function test_source_two_is_contact_plus_framing_only_blocks_for_named_projects(): void
+    {
+        $s2 = $this->runTailoring('SD')['source2'];
+
+        $this->assertStringStartsWith("## Contact\n\n", $s2);
+        $this->assertStringContainsString('test@example.com', $s2);
+        $this->assertStringContainsString('Framing: began as a node canvas', $s2);
+        $this->assertStringContainsString('### WiQAS', $s2);
+        $this->assertStringContainsString('Continuation line of the second bullet.', $s2);
+        $this->assertStringContainsString('RAG-based QA system, undergraduate thesis', $s2);
+        // Zephyr is never named by the resume: its block (and Framing) stay out.
+        $this->assertStringNotContainsString('Zephyr', $s2);
+        // Paper-grade numbers are resume-policy material: out of both sources.
+        $this->assertStringNotContainsString('Paper-grade', $s2);
+        $this->assertStringNotContainsString('9,872', $s2);
+        $this->assertStringNotContainsString('![[', $s2);
+    }
+
+    public function test_source_two_is_contact_only_when_no_project_is_named(): void
+    {
+        $service = app(ResumeTailoringService::class);
+        $method = new \ReflectionMethod($service, 'buildPortfolioContext');
+        $method->setAccessible(true);
+
+        $resolver = new EruNoteResolver(base_path('tests/Fixtures/eru-vault'));
+        $projects = file_get_contents(base_path('tests/Fixtures/eru-vault/02-Areas/Career/Profile-Projects.md'));
+
+        $result = $method->invoke($service, $resolver, $projects, "#### Something Else\n- Unrelated.");
+
+        $this->assertStringStartsWith('## Contact', $result);
+        $this->assertStringNotContainsString('###', $result);
+        $this->assertStringNotContainsString('Paper-grade', $result);
+    }
+
+    public function test_spliced_skills_keeps_certifications_without_the_redundant_embedded_heading(): void
+    {
+        $run = $this->runTailoring('SD');
+
+        $this->assertStringContainsString('### Skills', $run['saved']);
+        $this->assertStringContainsString('PHP (Laravel), React, Python', $run['saved']);
+        // Verbatim, with the Awards bullets directly under the section heading.
+        $this->assertStringContainsString(
+            "### Certifications and Honors\n\n- Fixture Thesis Award, Example University, AY 2025-2026\n- Fixture Honors List",
+            $run['saved'],
+        );
+        $this->assertStringNotContainsString('#### Awards', $run['saved']);
+        // Skills and Certifications never went to the LLM.
+        $this->assertStringNotContainsString('Fixture Thesis Award', $run['source1']);
+    }
+
+    public function test_inline_lines_after_an_embed_stay_inside_that_entry(): void
+    {
+        // PE/PE2 shape: bold role line plus one bullet follow the embed with
+        // no heading of their own. Their bullet is the entry's last bullet,
+        // so nothing of theirs is trimmed as trailing prose.
+        $run = $this->runTailoring('PE');
+
+        $this->assertStringContainsString('**Intern**, *Example Lab*, Project-Inline', $run['source1']);
+        $this->assertStringContainsString('Developed an inline-authored fixture platform.', $run['source1']);
+        $this->assertStringContainsString('Built a rendering benchmark', $run['source1']);
+        $this->assertStringNotContainsString('Paper-grade', $run['source1']);
+        $this->assertStringNotContainsString('Paper-grade', $run['source2']);
+    }
+
+    public function test_a_broken_embed_leaves_the_candidate_matched_and_logs_the_exception_message(): void
+    {
+        config(['services.eru.vault_path' => base_path('tests/Fixtures/eru-vault-broken')]);
+
+        $this->mock(ResumeTailor::class, function ($mock) {
+            $mock->shouldReceive('selectVariant')->once()->andReturn(['variant' => 'SD', 'reason' => 'Fits.']);
+            $mock->shouldNotReceive('tailor');
+        });
+        $this->mock(PdfRenderer::class, fn ($mock) => $mock->shouldNotReceive('render'));
+
+        Log::shouldReceive('warning')
+            ->once()
+            ->withArgs(fn ($message, $context = []) => $message === 'Resume tailoring failed'
+                && str_contains($context['error'] ?? '', 'No Such Heading'));
+
+        $candidate = $this->candidate();
+        app(ResumeTailoringService::class)->process($candidate);
+
+        $fresh = $candidate->fresh();
+        $this->assertSame(AutoApplyCandidateStatus::Matched, $fresh->status);
+        $this->assertNull($fresh->tailored_resume_path);
+        Storage::disk('local')->assertMissing("auto-apply/{$candidate->id}/resume.md");
+    }
+
+    public function test_trailing_prose_trim_keeps_headings_and_entries_without_bullets(): void
+    {
+        $sections = <<<'MD'
+            Text before the first entry stays.
+
+            #### With Bullets
+            Intro stays.
+            - Bullet one.
+              continuation stays.
+            - Bullet two.
+
+            Trailing paragraph goes.
+
+            #### No Bullets
+            Prose with no bullets is left alone.
+
+            #### Another
+            - Only bullet.
+            Lazy trailing line goes.
+
+            ### Projects
+
+            Paragraph under a section heading, outside any entry.
+            MD;
+
+        $service = app(ResumeTailoringService::class);
+        $method = new \ReflectionMethod($service, 'trimTrailingProse');
+        $method->setAccessible(true);
+
+        $result = $method->invoke($service, $sections);
+
+        $this->assertStringContainsString('Text before the first entry stays.', $result);
+        $this->assertStringContainsString('continuation stays.', $result);
+        $this->assertStringContainsString('Bullet two.', $result);
+        $this->assertStringNotContainsString('Trailing paragraph goes', $result);
+        $this->assertStringContainsString('Prose with no bullets is left alone.', $result);
+        $this->assertStringNotContainsString('Lazy trailing line goes', $result);
+        $this->assertStringContainsString('### Projects', $result);
+        $this->assertStringContainsString('Paragraph under a section heading, outside any entry.', $result);
+        $this->assertStringNotContainsString("\n\n\n", $result);
     }
 }

@@ -1,25 +1,20 @@
 ---
-date: 2026-08-09
-status: active
-tags:
-  - project
-  - career
+type: resource
+source: "[[02-Areas/Career/Profile|Profile]]"
 ---
 
-# Resume — Prompt Engineering (Agent-Focused Variant)
+# Resume-PE2
 
 ## Goal
-A second Prompt-Engineering-tailored resume, for agent-building-specific applications.
+Fixture variant that still carries the old Goal heading instead of Summary.
+
+## Details
 
 ### Experience
-
-#### Example Co — Research Assistant (2025)
-- Designed prompt templates for an LLM pipeline.
+![[02-Areas/Career/Profile#Research Lab Assistant]]
 
 ### Projects
+![[02-Areas/Career/Profile-Projects#WiQAS]]
 
-#### Erudition
-- Designed and built an MCP server providing AI agents with portable memory.
-
-## Skills
-- **Agents / Tooling:** MCP server design, Claude Code hooks
+### Skills
+- **Agents / Tooling:** MCP server design
